@@ -18,6 +18,7 @@ development server nothing is restored, exactly as before (review
 eventlet-neutrality-01 and hosts-messaging-02).
 """
 
+import queue
 import threading
 import time
 from types import SimpleNamespace
@@ -86,6 +87,121 @@ def _wait_for(predicate, timeout=5.0):
             return True
         time.sleep(0.05)
     return predicate()
+
+
+def _stop_order_processor():
+    """Stop the chartink order processor and drain its queues.
+
+    Ends the thread a test started, so the next test never inherits a live one.
+    """
+    chartink.regular_order_queue.put(None)
+    chartink.smart_order_queue.put(None)
+    thread = getattr(chartink, "order_processor_thread", None)
+    if thread is not None:
+        thread.join(5)
+    for q in (chartink.regular_order_queue, chartink.smart_order_queue):
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
+
+
+def test_a_dead_order_processor_thread_is_replaced(recorded, monkeypatch):
+    """#1736: a processor whose thread died is restarted by the next order.
+
+    The old state was a boolean that stayed True when its thread died without
+    reaching its own cleanup, so every later order queued behind a thread that
+    no longer existed and was never processed.
+    """
+    monkeypatch.setattr(chartink.runtime, "gthread_active", lambda: True)
+    monkeypatch.setattr(chartink, "remove_all_scoped_sessions", lambda: None)
+    _stop_order_processor()
+
+    dead = threading.Thread(target=lambda: None)
+    dead.start()
+    dead.join(5)
+    assert not dead.is_alive()
+    # The state a died processor leaves behind: the old flag still says
+    # running, and the thread the processor is tracked by is no longer alive.
+    monkeypatch.setattr(chartink, "order_processor_running", True, raising=False)
+    monkeypatch.setattr(chartink, "order_processor_thread", dead, raising=False)
+
+    try:
+        chartink.queue_order("placeorder", dict(ORDER))
+
+        assert _wait_for(lambda: len(recorded["place"]) == 1), (
+            "the order was not processed: no thread was started for the dead one"
+        )
+        live = getattr(chartink, "order_processor_thread", None)
+        assert live is not None and live is not dead and live.is_alive()
+    finally:
+        _stop_order_processor()
+
+
+def test_a_stopped_order_processor_is_restarted_by_the_next_order(recorded, monkeypatch):
+    """An ended thread clears its state, so the next order starts a fresh one."""
+    monkeypatch.setattr(chartink.runtime, "gthread_active", lambda: True)
+    monkeypatch.setattr(chartink, "remove_all_scoped_sessions", lambda: None)
+    _stop_order_processor()
+
+    try:
+        chartink.queue_order("placeorder", dict(ORDER))
+        assert _wait_for(lambda: len(recorded["place"]) == 1)
+        first = getattr(chartink, "order_processor_thread", None)
+        assert first is not None and first.is_alive()
+
+        chartink.regular_order_queue.put(None)
+        first.join(5)
+
+        assert not first.is_alive()
+        assert getattr(chartink, "order_processor_thread", None) is None
+
+        chartink.queue_order("placeorder", dict(ORDER))
+        assert _wait_for(lambda: len(recorded["place"]) == 2)
+        second = getattr(chartink, "order_processor_thread", None)
+        assert second is not None and second is not first and second.is_alive()
+    finally:
+        _stop_order_processor()
+
+
+def test_concurrent_orders_share_one_order_processor(recorded, monkeypatch):
+    """Orders arriving together start one processor thread, not one each."""
+    monkeypatch.setattr(chartink.runtime, "gthread_active", lambda: True)
+    monkeypatch.setattr(chartink, "remove_all_scoped_sessions", lambda: None)
+    _stop_order_processor()
+
+    started = []
+    real_thread = threading.Thread
+
+    def recording_thread(*args, **kwargs):
+        started.append(real_thread(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(
+        chartink,
+        "threading",
+        SimpleNamespace(Thread=recording_thread, Lock=threading.Lock),
+    )
+
+    callers = 8
+    barrier = threading.Barrier(callers)
+
+    def place():
+        barrier.wait()
+        chartink.queue_order("placeorder", dict(ORDER))
+
+    threads = [threading.Thread(target=place) for _ in range(callers)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+
+        assert _wait_for(lambda: len(recorded["place"]) == callers)
+        assert len(started) == 1, "more than one processor was started for concurrent orders"
+    finally:
+        _stop_order_processor()
 
 
 def test_under_gthread_orders_reach_the_services_without_http(recorded, monkeypatch):

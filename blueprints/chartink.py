@@ -87,8 +87,11 @@ VALID_EXCHANGES = ["NSE", "BSE"]
 regular_order_queue = queue.Queue()  # For placeorder (up to 10/sec)
 smart_order_queue = queue.Queue()  # For placesmartorder (1/sec)
 
-# Order processor state
-order_processor_running = False
+# Order processor state: the running thread, or None. The thread object is the
+# state, not a separate flag: a flag stays True when the thread dies without
+# reaching its own cleanup, and every later order then queues behind a thread
+# that no longer exists (#1736).
+order_processor_thread: threading.Thread | None = None
 order_processor_lock = threading.Lock()
 
 # Rate limiting state for regular orders
@@ -149,9 +152,9 @@ def _place(endpoint, payload):
     return response.ok, response.text
 
 
-def process_orders():
-    """Background task to process orders from both queues with rate limiting"""
-    global order_processor_running
+def process_orders() -> None:
+    """Background task to process orders from both queues with rate limiting."""
+    global order_processor_thread
 
     while True:
         try:
@@ -220,18 +223,20 @@ def process_orders():
             time_module.sleep(0.1)  # Prevent tight loop on error
 
     with order_processor_lock:
-        order_processor_running = False
+        order_processor_thread = None
 
 
-def ensure_order_processor():
-    """Ensure order processor is running"""
-    global order_processor_running
+def ensure_order_processor() -> None:
+    """Start the order processor unless its thread is still running."""
+    global order_processor_thread
 
     with order_processor_lock:
-        if not order_processor_running:
-            order_processor_running = True
-            thread = threading.Thread(target=process_orders, daemon=True)
-            thread.start()
+        if order_processor_thread is not None and order_processor_thread.is_alive():
+            return
+        order_processor_thread = threading.Thread(
+            target=process_orders, name="chartink-order-processor", daemon=True
+        )
+        order_processor_thread.start()
 
 
 def queue_order(endpoint, payload):
