@@ -8,6 +8,23 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Market timings scheduled for a date in advance
+
+- **A timing change can be set before the day**, on Admin > Market Timings:
+  choose the exchange, the date and the session hours. On that date only the
+  exchange opens and closes at those hours; every other day keeps its default
+  timings. A weekend, a holiday or a special session keeps the calendar's own
+  answer for the date.
+- **Charts, the strategy scheduler, the agent and broker history** read the
+  session for a date from the same calendar, so a scheduled day is used
+  everywhere at once. Today's Timings and Check Timings for Date show the
+  scheduled hours.
+- **Remove a scheduled change** with the button beside it in Scheduled Timing
+  Changes; the exchange returns to its default timings for that date.
+- **Upgrade:** run `uv run migrate_all.py` in `upgrade` as with every update,
+  then restart OpenAlgo. The `market_timing_overrides` table is also created at
+  the next start.
+
 ### NSE freeze limits for the indices and every F&O stock
 
 - **The limits are NSE's of December 2026.** The indices follow circular

@@ -72,6 +72,8 @@
     "admin_bp.api_timings_check /admin/api/timings/check": {"methods": ["POST"], "auth": "session", "csrf": "protected", "limits": {"POST": ["100 per 1 second"]}},
     "admin_bp.api_timings_edit /admin/api/timings/<exchange>": {"methods": ["PUT"], "auth": "session", "csrf": "protected", "limits": {"PUT": ["100 per 1 second"]}},
     "admin_bp.api_timings_list /admin/api/timings": {"methods": ["GET"], "auth": "session", "limits": {"GET": ["100 per 1 second"]}},
+    "admin_bp.api_timings_override_delete /admin/api/timings/overrides/<exchange>/<timing_date>": {"methods": ["DELETE"], "auth": "session", "csrf": "protected", "limits": {"DELETE": ["100 per 1 second"]}},
+    "admin_bp.api_timings_override_schedule /admin/api/timings/overrides": {"methods": ["POST"], "auth": "session", "csrf": "protected", "limits": {"POST": ["100 per 1 second"]}},
     "agent_apps_bp.frame /agent/api/apps/frame": {"methods": ["GET"], "auth": "public", "why": "Serves the fixed FRAME_PAGE of blueprints/agent_apps.py, the same static page for every visitor with no data of its own, under its own Content-Security-Policy; a view's content reaches it only by a postMessage from the signed-in chat."},
     "agent_apps_bp.get_call /agent/api/apps/<int:conversation_id>/calls/<call>": {"methods": ["GET"], "auth": "session", "limits": {"GET": ["600 per 1 minute"]}},
     "agent_apps_bp.get_page /agent/api/apps/<int:conversation_id>/<page>": {"methods": ["GET"], "auth": "session", "limits": {"GET": ["600 per 1 minute"]}},

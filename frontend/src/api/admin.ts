@@ -16,6 +16,7 @@ import type {
   MCPSettingsUpdateRequest,
   MCPSettingsUpdateResponse,
   OAuthClientsResponse,
+  ScheduleTimingOverrideRequest,
   SystemInfo,
   TimingsResponse,
   TodayTiming,
@@ -163,6 +164,24 @@ export const adminApi = {
       { date }
     )
     return { date: response.data.date, timings: response.data.timings }
+  },
+
+  /**
+   * Schedule an exchange's session hours for one future date
+   */
+  scheduleTimingOverride: async (data: ScheduleTimingOverrideRequest): Promise<ApiResponse> => {
+    const response = await webClient.post<ApiResponse>('/admin/api/timings/overrides', data)
+    return response.data
+  },
+
+  /**
+   * Remove a scheduled timing change
+   */
+  deleteTimingOverride: async (exchange: string, date: string): Promise<ApiResponse> => {
+    const response = await webClient.delete<ApiResponse>(
+      `/admin/api/timings/overrides/${encodeURIComponent(exchange)}/${encodeURIComponent(date)}`
+    )
+    return response.data
   },
 
   // ============================================================================

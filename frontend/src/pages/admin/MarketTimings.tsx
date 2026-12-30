@@ -1,9 +1,16 @@
-import { Pencil, Save, Search, X } from 'lucide-react'
+import { Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { adminApi } from '@/api/admin'
 import { Button } from '@/components/ui/button'
 import { CodeTag, SkeletonRows } from '@/components/ui/data-parts'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -14,7 +21,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import type { MarketTiming, TodayTiming } from '@/types/admin'
+import type { MarketTiming, TimingsResponse, TimingOverride, TodayTiming } from '@/types/admin'
 import { showToast } from '@/utils/toast'
 import {
   AdminBand,
@@ -106,6 +113,14 @@ export default function MarketTimingsPage() {
   const [checkTimings, setCheckTimings] = useState<TodayTiming[] | null>(null)
   const [isChecking, setIsChecking] = useState(false)
 
+  // Scheduled timing changes state
+  const [overrides, setOverrides] = useState<TimingOverride[]>([])
+  const [overrideExchange, setOverrideExchange] = useState('NSE')
+  const [overrideDate, setOverrideDate] = useState('')
+  const [overrideStartTime, setOverrideStartTime] = useState('')
+  const [overrideEndTime, setOverrideEndTime] = useState('')
+  const [isScheduling, setIsScheduling] = useState(false)
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-time fetch of timings on mount; fetchTimings is recreated each render and adding it would re-run the fetch on every render
   useEffect(() => {
     fetchTimings()
@@ -114,10 +129,11 @@ export default function MarketTimingsPage() {
 
   const fetchTimings = async () => {
     try {
-      const response = await adminApi.getTimings()
+      const response: TimingsResponse = await adminApi.getTimings()
       setTimings(response.data)
       setTodayTimings(response.today_timings)
       setToday(response.today)
+      setOverrides(response.overrides ?? [])
     } catch (_error) {
       showToast.error('Failed to load market timings', 'admin')
     } finally {
@@ -181,6 +197,57 @@ export default function MarketTimingsPage() {
       showToast.error(err.response?.data?.message || 'Failed to check timings', 'admin')
     } finally {
       setIsChecking(false)
+    }
+  }
+
+  const handleScheduleOverride = async () => {
+    if (!overrideExchange || !overrideDate || !overrideStartTime || !overrideEndTime) {
+      showToast.error('Choose the exchange, date, start time and end time', 'admin')
+      return
+    }
+    if (overrideEndTime <= overrideStartTime) {
+      showToast.error('End time must be after the start time', 'admin')
+      return
+    }
+
+    setIsScheduling(true)
+    try {
+      const response = await adminApi.scheduleTimingOverride({
+        exchange: overrideExchange,
+        date: overrideDate,
+        start_time: overrideStartTime,
+        end_time: overrideEndTime,
+      })
+
+      if (response.status === 'success') {
+        showToast.success(response.message || 'Timing scheduled', 'admin')
+        setOverrideDate('')
+        setOverrideStartTime('')
+        setOverrideEndTime('')
+        fetchTimings()
+      } else {
+        showToast.error(response.message || 'Failed to schedule timing', 'admin')
+      }
+    } catch (error: unknown) {
+      const err = error as { response?: { data?: { message?: string } } }
+      showToast.error(err.response?.data?.message || 'Failed to schedule timing', 'admin')
+    } finally {
+      setIsScheduling(false)
+    }
+  }
+
+  const handleDeleteOverride = async (exchange: string, date: string) => {
+    try {
+      const response = await adminApi.deleteTimingOverride(exchange, date)
+      if (response.status === 'success') {
+        showToast.success(response.message || 'Scheduled timing removed', 'admin')
+        fetchTimings()
+      } else {
+        showToast.error(response.message || 'Failed to remove timing', 'admin')
+      }
+    } catch (error: unknown) {
+      const err = error as { response?: { data?: { message?: string } } }
+      showToast.error(err.response?.data?.message || 'Failed to remove timing', 'admin')
     }
   }
 
@@ -362,6 +429,113 @@ export default function MarketTimingsPage() {
           </AdminPanel>
         </div>
       </div>
+
+      <AdminPanel title="Scheduled Timing Changes" className={cn('border-b border-line', RULE)}>
+        <PanelNote>
+          Schedule different session hours for one future date, for example a shortened session. The change
+          applies on that date only; on every other day the exchange keeps its default timings.
+        </PanelNote>
+        <div className="flex flex-col gap-2 px-(--card-pad) pb-3 md:flex-row md:flex-wrap md:items-center">
+          <Select value={overrideExchange} onValueChange={setOverrideExchange}>
+            <SelectTrigger
+              size="sm"
+              className="font-mono max-md:h-11! md:w-28"
+              aria-label="Exchange for the scheduled timing"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {timings
+                .filter((timing) => timing.exchange !== 'CRYPTO')
+                .map((timing) => (
+                  <SelectItem key={timing.exchange} value={timing.exchange} className="font-mono">
+                    {timing.exchange}
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+          <Input
+            type="date"
+            value={overrideDate}
+            onChange={(e) => setOverrideDate(e.target.value)}
+            className="h-11 font-mono md:h-8"
+            aria-label="Date for the scheduled timing"
+          />
+          <Input
+            type="time"
+            value={overrideStartTime}
+            onChange={(e) => setOverrideStartTime(e.target.value)}
+            className="h-11 font-mono md:h-8"
+            aria-label="Start time for the scheduled timing"
+          />
+          <Input
+            type="time"
+            value={overrideEndTime}
+            onChange={(e) => setOverrideEndTime(e.target.value)}
+            className="h-11 font-mono md:h-8"
+            aria-label="End time for the scheduled timing"
+          />
+          <Button
+            variant="secondary"
+            className="h-11 md:h-8"
+            onClick={handleScheduleOverride}
+            disabled={isScheduling}
+          >
+            <Plus />
+            {isScheduling ? 'Scheduling...' : 'Schedule'}
+          </Button>
+        </div>
+        {isLoading ? (
+          <SkeletonRows rows={2} widths={['w-20', 'w-10', 'w-10', 'w-10', 'w-4']} />
+        ) : overrides.length === 0 ? (
+          <p className="text-text-2 border-t border-line px-(--card-pad) py-4 text-sm leading-5">
+            No timing changes are scheduled.
+          </p>
+        ) : (
+          <Table className={cn(TABLE_INSET, 'border-t border-line')}>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Date</TableHead>
+                <TableHead>Exchange</TableHead>
+                <TableHead>Start Time</TableHead>
+                <TableHead>End Time</TableHead>
+                <TableHead className="max-md:text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {overrides.map((override) => (
+                <TableRow
+                  key={`${override.exchange}-${override.date}`}
+                  className="md:[&>td]:py-1.5"
+                >
+                  <TableCell className="font-mono font-medium tabular-nums">
+                    {override.date}
+                  </TableCell>
+                  <TableCell>
+                    <CodeTag>{override.exchange}</CodeTag>
+                  </TableCell>
+                  <TableCell className="font-mono font-medium">{override.start_time}</TableCell>
+                  <TableCell className="font-mono font-medium">{override.end_time}</TableCell>
+                  <TableCell>
+                    <div className="flex justify-end md:justify-start">
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className={ROW_ICON}
+                        onClick={() => handleDeleteOverride(override.exchange, override.date)}
+                        title="Remove scheduled timing"
+                        aria-label={`Remove ${override.exchange} timing on ${override.date}`}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </AdminPanel>
 
       <AdminPanel title="About Market Timings" className={cn('border-b border-line', RULE)}>
         <div className="grid grid-cols-1 gap-x-6 gap-y-4 px-(--card-pad) py-3 md:grid-cols-2 xl:grid-cols-4">

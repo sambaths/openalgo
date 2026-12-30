@@ -14,10 +14,13 @@ from database.market_calendar_db import (
     HolidayExchange,
     MarketTiming,
     clear_market_calendar_cache,
+    delete_timing_override,
     get_all_market_timings,
     get_holidays_by_year,
     get_market_timings_for_date,
+    list_timing_overrides,
     update_market_timing,
+    upsert_timing_override,
 )
 from database.market_calendar_db import db_session as calendar_db_session
 from database.qty_freeze_db import (
@@ -28,6 +31,7 @@ from database.qty_freeze_db import (
 )
 from database.qty_freeze_db import db_session as freeze_db_session
 from limiter import limiter
+from utils.constants import CRYPTO_EXCHANGES
 from utils.logging import get_logger
 from utils.mcp_oauth_policy import (
     approval_required,
@@ -513,6 +517,7 @@ def api_timings_list():
                 "market_status": today_timings,
                 "today_timings": today_timings_formatted,
                 "today": today.strftime("%Y-%m-%d"),
+                "overrides": list_timing_overrides(today),
                 "exchanges": SUPPORTED_EXCHANGES,
             }
         )
@@ -581,6 +586,118 @@ def api_timings_check():
     except Exception as e:
         logger.exception(f"Error checking timings: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@admin_bp.route("/api/timings/overrides", methods=["POST"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_timings_override_schedule():
+    """Schedule an exchange's session hours for one future date."""
+    try:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "Send a JSON object with exchange, date, start_time and end_time",
+                }
+            ), 400
+
+        fields = [data.get(name) for name in ("exchange", "date", "start_time", "end_time")]
+        if not all(isinstance(value, str) and value.strip() for value in fields):
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "exchange, date, start_time and end_time are required",
+                }
+            ), 400
+        exchange, date_str, start_time, end_time = (value.strip() for value in fields)
+        exchange = exchange.upper()
+
+        if exchange not in SUPPORTED_EXCHANGES:
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": f"Exchange must be one of: {', '.join(SUPPORTED_EXCHANGES)}",
+                }
+            ), 400
+        if exchange in CRYPTO_EXCHANGES:
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": f"{exchange} trades around the clock; its timings cannot be changed",
+                }
+            ), 400
+
+        try:
+            timing_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"status": "error", "message": "Invalid date format. Use YYYY-MM-DD"}), 400
+        if timing_date < datetime.now(IST).date():
+            return jsonify(
+                {"status": "error", "message": "Date must be today or a future date"}
+            ), 400
+
+        try:
+            start = datetime.strptime(start_time, "%H:%M")
+            end = datetime.strptime(end_time, "%H:%M")
+        except ValueError:
+            return jsonify({"status": "error", "message": "Invalid time format. Use HH:MM"}), 400
+        if start >= end:
+            return jsonify(
+                {"status": "error", "message": "End time must be after the start time"}
+            ), 400
+
+        if upsert_timing_override(exchange, timing_date, start_time, end_time):
+            return jsonify(
+                {
+                    "status": "success",
+                    "message": f"Scheduled {exchange} on {date_str}: {start_time} - {end_time}",
+                }
+            )
+        return jsonify(
+            {
+                "status": "error",
+                "message": f"Could not save the timing for {exchange} on {date_str}. Check the server log and try again.",
+            }
+        ), 500
+    except Exception as e:
+        logger.exception(f"Error scheduling timing override: {e}")
+        return jsonify(
+            {"status": "error", "message": "Could not save the timing. Check the server log and try again."}
+        ), 500
+
+
+@admin_bp.route("/api/timings/overrides/<exchange>/<timing_date>", methods=["DELETE"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_timings_override_delete(exchange, timing_date):
+    """Remove the session hours scheduled for one exchange and date."""
+    try:
+        exchange = exchange.strip().upper()
+        try:
+            on_date = datetime.strptime(timing_date, "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"status": "error", "message": "Invalid date format. Use YYYY-MM-DD"}), 400
+
+        if delete_timing_override(exchange, on_date):
+            return jsonify(
+                {"status": "success", "message": f"Removed the timing for {exchange} on {timing_date}"}
+            )
+        return jsonify(
+            {
+                "status": "error",
+                "message": f"No timing change is scheduled for {exchange} on {timing_date}",
+            }
+        ), 404
+    except Exception as e:
+        logger.exception(f"Error removing timing override: {e}")
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Could not remove the timing. Check the server log and try again.",
+            }
+        ), 500
 
 
 # ============================================================================

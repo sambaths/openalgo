@@ -180,9 +180,18 @@ Configure trading session timings for each exchange.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/admin/api/timings` | Get all timings |
+| GET | `/admin/api/timings` | Get all timings, today's timings and the scheduled changes |
 | PUT | `/admin/api/timings/<exchange>` | Update timing |
 | POST | `/admin/api/timings/check` | Check for date |
+| POST | `/admin/api/timings/overrides` | Schedule an exchange's hours for one future date |
+| DELETE | `/admin/api/timings/overrides/<exchange>/<date>` | Remove a scheduled change |
+
+### Scheduled Timing Changes
+
+A scheduled change replaces the exchange's regular hours on its date only. A
+weekend, a holiday or a special session on that date keeps the calendar's own
+answer; the change is not applied to them. `GET /admin/api/timings` returns the
+upcoming changes in `overrides`, soonest first.
 
 ### Default Timings
 

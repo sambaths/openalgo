@@ -133,6 +133,7 @@ def admin_on_a_utc_server(monkeypatch: pytest.MonkeyPatch) -> list[date]:
     monkeypatch.setattr(admin, "datetime", UtcServerTime)
     monkeypatch.setattr(admin, "get_market_timings_for_date", timings_for)
     monkeypatch.setattr(admin, "get_all_market_timings", lambda: [])
+    monkeypatch.setattr(admin, "list_timing_overrides", lambda _from_date: [])
     return days
 
 

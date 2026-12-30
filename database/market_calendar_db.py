@@ -23,6 +23,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     create_engine,
     inspect,
 )
@@ -164,6 +165,29 @@ class MarketTiming(Base):
     end_time = Column(String(5), nullable=False)  # HH:MM format
     start_offset = Column(BigInteger, nullable=False)  # milliseconds from midnight
     end_offset = Column(BigInteger, nullable=False)  # milliseconds from midnight
+
+
+class MarketTimingOverride(Base):
+    """One exchange's session hours for one date, scheduled ahead of the day.
+
+    A row replaces that exchange's regular hours on its own date only, so an
+    admin can record a known change (a shortened session, an early close)
+    before the date arrives. Holidays and special sessions keep precedence.
+    """
+
+    __tablename__ = "market_timing_overrides"
+
+    id = Column(Integer, primary_key=True)
+    exchange_code = Column(String(10), nullable=False, index=True)
+    timing_date = Column(Date, nullable=False, index=True)
+    start_time = Column(String(5), nullable=False)  # HH:MM format
+    end_time = Column(String(5), nullable=False)  # HH:MM format
+    start_offset = Column(BigInteger, nullable=False)  # milliseconds from midnight
+    end_offset = Column(BigInteger, nullable=False)  # milliseconds from midnight
+
+    __table_args__ = (
+        UniqueConstraint("exchange_code", "timing_date", name="uq_timing_override_exchange_date"),
+    )
 
 
 def init_db():
@@ -765,6 +789,43 @@ def _stored_timing_offsets() -> dict[str, dict[str, int]]:
     }
 
 
+def _time_to_offset(hhmm: str) -> int:
+    """An HH:MM wall-clock time as milliseconds since midnight IST."""
+    hours, minutes = hhmm.split(":")
+    return int(hours) * 3600000 + int(minutes) * 60000
+
+
+def _stored_timing_overrides(query_date: date) -> dict[str, dict[str, int]]:
+    """The timing overrides scheduled for ``query_date``, keyed by exchange. Raises when the database cannot be read."""
+    rows = MarketTimingOverride.query.filter_by(timing_date=query_date).all()
+    return {
+        row.exchange_code: {"start_offset": row.start_offset, "end_offset": row.end_offset}
+        for row in rows
+    }
+
+
+def _apply_timing_overrides(
+    sessions: list[dict[str, Any]], overrides: dict[str, dict[str, int]], midnight_ms: int
+) -> list[dict[str, Any]]:
+    """``sessions`` with every exchange that has an override given its scheduled hours."""
+    if not overrides:
+        return sessions
+    adjusted = []
+    for session in sessions:
+        override = overrides.get(session["exchange"])
+        if override is None:
+            adjusted.append(session)
+        else:
+            adjusted.append(
+                {
+                    "exchange": session["exchange"],
+                    "start_time": midnight_ms + override["start_offset"],
+                    "end_time": midnight_ms + override["end_offset"],
+                }
+            )
+    return adjusted
+
+
 def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
     """
     Get market timings for a specific date
@@ -792,6 +853,8 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
 
         # Get timing offsets from database (or defaults if not in DB)
         timing_offsets = _get_timing_offsets()
+        # Any timing scheduled for this date replaces the exchange's regular hours
+        overrides = _stored_timing_overrides(query_date)
 
         # Check if it's a holiday/special session FIRST (before weekend check)
         # This allows special sessions like Budget Day or Muhurat Trading on weekends
@@ -822,7 +885,11 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
 
             # For SETTLEMENT_HOLIDAY, trading is open with normal hours
             if holiday.holiday_type == "SETTLEMENT_HOLIDAY":
-                result = _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch)
+                result = _apply_timing_overrides(
+                    _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch),
+                    overrides,
+                    midnight_epoch,
+                )
                 _timings_cache.fill(cache_key, result, generation)
                 return result
 
@@ -832,7 +899,11 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
             if "NSE" not in closed_exchanges and query_date.weekday() < 5:
                 named = closed_exchanges | set(open_with_timings)
                 unnamed = [exchange for exchange in SUPPORTED_EXCHANGES if exchange not in named]
-                result += _usual_sessions(unnamed, timing_offsets, midnight_epoch)
+                result += _apply_timing_overrides(
+                    _usual_sessions(unnamed, timing_offsets, midnight_epoch),
+                    overrides,
+                    midnight_epoch,
+                )
             _timings_cache.fill(cache_key, result, generation)
             return result
 
@@ -840,12 +911,20 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
         # Weekend check is done AFTER holiday check so special sessions
         # on weekends (e.g., Sunday Muhurat) are honored above.
         if query_date.weekday() >= 5:
-            crypto_only = _usual_sessions(list(CRYPTO_EXCHANGES), timing_offsets, midnight_epoch)
+            crypto_only = _apply_timing_overrides(
+                _usual_sessions(list(CRYPTO_EXCHANGES), timing_offsets, midnight_epoch),
+                overrides,
+                midnight_epoch,
+            )
             _timings_cache.fill(cache_key, crypto_only, generation)
             return crypto_only
 
         # Normal trading day - return timings for all exchanges from DB
-        result = _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch)
+        result = _apply_timing_overrides(
+            _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch),
+            overrides,
+            midnight_epoch,
+        )
         _timings_cache.fill(cache_key, result, generation)
         return result
 
@@ -1060,7 +1139,15 @@ def _session_window_from_db(
     if query_date.weekday() >= 5:
         return None
 
-    # 6. Default timings
+    # 6. A timing override scheduled for this date, else the exchange's default timings
+    override = _stored_timing_overrides(query_date).get(exch)
+    if override is not None:
+        return {
+            "start_ms": midnight_ms + override["start_offset"],
+            "end_ms": midnight_ms + override["end_offset"],
+            "is_special": False,
+        }
+
     timings = _stored_timing_offsets().get(exch, DEFAULT_MARKET_TIMINGS.get(exch, {}))
     if not timings:
         return None
@@ -1689,12 +1776,8 @@ def update_market_timing(exchange: str, start_time: str, end_time: str) -> bool:
         True if successful, False otherwise
     """
     try:
-        # Parse times to calculate offsets
-        start_parts = start_time.split(":")
-        end_parts = end_time.split(":")
-
-        start_offset = int(start_parts[0]) * 3600000 + int(start_parts[1]) * 60000
-        end_offset = int(end_parts[0]) * 3600000 + int(end_parts[1]) * 60000
+        start_offset = _time_to_offset(start_time)
+        end_offset = _time_to_offset(end_time)
 
         # Update or create timing
         timing = MarketTiming.query.filter_by(exchange_code=exchange.upper()).first()
@@ -1732,6 +1815,96 @@ def update_market_timing(exchange: str, start_time: str, end_time: str) -> bool:
         db_session.rollback()
         logger.exception(f"Error updating market timing: {e}")
         return False
+
+
+def list_timing_overrides(from_date: date) -> list[dict[str, Any]]:
+    """Timing overrides scheduled on or after ``from_date``, soonest first.
+
+    Raises when the database cannot be read, so an admin page never shows an
+    empty schedule for a failed read.
+    """
+    rows = (
+        MarketTimingOverride.query.filter(MarketTimingOverride.timing_date >= from_date)
+        .order_by(MarketTimingOverride.timing_date, MarketTimingOverride.exchange_code)
+        .all()
+    )
+    return [
+        {
+            "id": row.id,
+            "exchange": row.exchange_code,
+            "date": row.timing_date.isoformat(),
+            "start_time": row.start_time,
+            "end_time": row.end_time,
+        }
+        for row in rows
+    ]
+
+
+def upsert_timing_override(
+    exchange: str, timing_date: date, start_time: str, end_time: str
+) -> bool:
+    """Schedule ``exchange``'s hours for ``timing_date``, replacing an earlier row for it.
+
+    The caller has already validated the exchange, date and times.
+    """
+    try:
+        start_offset = _time_to_offset(start_time)
+        end_offset = _time_to_offset(end_time)
+        exchange_code = exchange.upper()
+
+        existing = MarketTimingOverride.query.filter_by(
+            exchange_code=exchange_code, timing_date=timing_date
+        ).first()
+        if existing is None:
+            db_session.add(
+                MarketTimingOverride(
+                    exchange_code=exchange_code,
+                    timing_date=timing_date,
+                    start_time=start_time,
+                    end_time=end_time,
+                    start_offset=start_offset,
+                    end_offset=end_offset,
+                )
+            )
+        else:
+            existing.start_time = start_time
+            existing.end_time = end_time
+            existing.start_offset = start_offset
+            existing.end_offset = end_offset
+
+        db_session.commit()
+        clear_market_calendar_cache()
+        logger.info(f"Scheduled market timing for {exchange_code} on {timing_date}: {start_time} - {end_time}")
+        return True
+
+    except Exception as e:
+        db_session.rollback()
+        logger.exception(f"Error scheduling market timing override: {e}")
+        return False
+
+
+def delete_timing_override(exchange: str, timing_date: date) -> bool:
+    """Remove the timing override for ``exchange`` on ``timing_date``.
+
+    Returns:
+        True when a scheduled override was removed, False when none was
+        scheduled. Raises when the database write fails.
+    """
+    try:
+        row = MarketTimingOverride.query.filter_by(
+            exchange_code=exchange.upper(), timing_date=timing_date
+        ).first()
+        if row is None:
+            return False
+        db_session.delete(row)
+        db_session.commit()
+        clear_market_calendar_cache()
+        logger.info(f"Removed market timing override for {exchange.upper()} on {timing_date}")
+        return True
+    except Exception:
+        db_session.rollback()
+        logger.exception(f"Error removing market timing override for {exchange} on {timing_date}")
+        raise
 
 
 def get_market_timing(exchange: str) -> dict[str, Any] | None:

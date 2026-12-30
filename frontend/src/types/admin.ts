@@ -73,11 +73,27 @@ export interface UpdateTimingRequest {
   end_time: string
 }
 
+export interface TimingOverride {
+  id: number
+  exchange: string
+  date: string
+  start_time: string
+  end_time: string
+}
+
+export interface ScheduleTimingOverrideRequest {
+  exchange: string
+  date: string
+  start_time: string
+  end_time: string
+}
+
 export interface TimingsResponse {
   status: string
   data: MarketTiming[]
   today_timings: TodayTiming[]
   today: string
+  overrides: TimingOverride[]
   exchanges: string[]
 }
 
